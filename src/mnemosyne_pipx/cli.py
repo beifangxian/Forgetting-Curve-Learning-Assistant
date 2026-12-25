@@ -311,12 +311,20 @@ def review_cmd(args):
     correct_items = []  # 答对题目 {'question','answer'}
     redo_items = []  # 错题重做队列（答错后换一种问法重做，答对为止）
 
-    def run_choice(question, answer):
-        """选择题轮次：AI 出单选题并判对错。返回 (quality, weakness_tag, strength_tag, asked_q)，失败返回 (None, None, None, None)。"""
+    def run_choice(question, answer, related_strengths=None, related_weaknesses=None):
+        """选择题轮次：AI 出单选题并判对错。返回 (quality, weakness_tag, strength_tag, asked_q)，失败返回 (None, None, None, None)。
+
+        related_strengths：仅与该卡片相关的擅长点（用于深化）；None 时回退到全部擅长点。
+        related_weaknesses：仅与该卡片相关的薄弱点（用于强化）；None 时回退到全部薄弱点。
+        """
+        if related_strengths is None:
+            related_strengths = strengths
+        if related_weaknesses is None:
+            related_weaknesses = weakness_tags
         try:
             hist = db.get_weakness_history(db_path=args.db)
             shist = db.get_strength_history(db_path=args.db)
-            choice = llm.generate_choice_question(question, answer, weakness_tags, hist, strengths, shist)
+            choice = llm.generate_choice_question(question, answer, related_weaknesses, hist, related_strengths, shist)
         except Exception as e:
             print('[AI 出选择题失败] ' + str(e))
             return None, None, None, None
@@ -349,12 +357,20 @@ def review_cmd(args):
             _print_explanation(explanation)
         return 0, choice.get('weakness_tag'), choice.get('strength_tag'), choice['question']
 
-    def run_fill(question, answer):
-        """填空题轮次：AI 出填空题并判分。返回 (quality, weakness_tag, strength_tag, asked_q)，失败返回 (None, None, None, None)。"""
+    def run_fill(question, answer, related_strengths=None, related_weaknesses=None):
+        """填空题轮次：AI 出填空题并判分。返回 (quality, weakness_tag, strength_tag, asked_q)，失败返回 (None, None, None, None)。
+
+        related_strengths：仅与该卡片相关的擅长点（用于深化）；None 时回退到全部擅长点。
+        related_weaknesses：仅与该卡片相关的薄弱点（用于强化）；None 时回退到全部薄弱点。
+        """
+        if related_strengths is None:
+            related_strengths = strengths
+        if related_weaknesses is None:
+            related_weaknesses = weakness_tags
         try:
             hist = db.get_weakness_history(db_path=args.db)
             shist = db.get_strength_history(db_path=args.db)
-            fb = llm.generate_fill_blank_question(question, answer, weakness_tags, hist, strengths, shist)
+            fb = llm.generate_fill_blank_question(question, answer, related_weaknesses, hist, related_strengths, shist)
         except Exception as e:
             print('[AI 出填空题失败] ' + str(e))
             return None, None, None, None
@@ -479,12 +495,16 @@ def review_cmd(args):
         print('已更新：下次复习 {0}'.format(next_rev))
 
     # ---- 错题重做阶段 ----
-    def _redo_choice(question, answer, avoid):
+    def _redo_choice(question, answer, avoid, related_strengths=None, related_weaknesses=None):
         """错题重做：换一种问法出单选题并判分。返回 (result, asked_q)，result ∈ {True, False, None}。"""
+        if related_strengths is None:
+            related_strengths = strengths
+        if related_weaknesses is None:
+            related_weaknesses = weakness_tags
         try:
             hist = db.get_weakness_history(db_path=args.db)
             shist = db.get_strength_history(db_path=args.db)
-            choice = llm.generate_choice_question(question, answer, weakness_tags, hist, strengths, shist, avoid_questions=avoid)
+            choice = llm.generate_choice_question(question, answer, related_weaknesses, hist, related_strengths, shist, avoid_questions=avoid)
         except Exception as e:
             print('[AI 出选择题失败] ' + str(e))
             return None, None
@@ -516,12 +536,16 @@ def review_cmd(args):
             _print_explanation(explanation)
         return False, choice['question']
 
-    def _redo_fill(question, answer, avoid):
+    def _redo_fill(question, answer, avoid, related_strengths=None, related_weaknesses=None):
         """错题重做：换一种问法出填空题并判分。返回 (result, asked_q)，result ∈ {True, False, None}。"""
+        if related_strengths is None:
+            related_strengths = strengths
+        if related_weaknesses is None:
+            related_weaknesses = weakness_tags
         try:
             hist = db.get_weakness_history(db_path=args.db)
             shist = db.get_strength_history(db_path=args.db)
-            fb = llm.generate_fill_blank_question(question, answer, weakness_tags, hist, strengths, shist, avoid_questions=avoid)
+            fb = llm.generate_fill_blank_question(question, answer, related_weaknesses, hist, related_strengths, shist, avoid_questions=avoid)
         except Exception as e:
             print('[AI 出填空题失败] ' + str(e))
             return None, None
@@ -565,13 +589,15 @@ def review_cmd(args):
         question = item['question']
         answer = item['answer']
         avoid = item.get('avoid') or []
+        related_strengths = item.get('related_strengths')
+        related_weaknesses = item.get('related_weaknesses')
         result = None
         asked = None
         if use_llm:
             if item.get('qtype') == 'fill':
-                result, asked = _redo_fill(question, answer, avoid)
+                result, asked = _redo_fill(question, answer, avoid, related_strengths, related_weaknesses)
             else:
-                result, asked = _redo_choice(question, answer, avoid)
+                result, asked = _redo_choice(question, answer, avoid, related_strengths, related_weaknesses)
             if asked:
                 item.setdefault('avoid', []).append(asked)
         if result is None:
@@ -687,7 +713,8 @@ def review_cmd(args):
                         fq_quality = _ask_quality()
                         finish_single_card(fr, fq_quality)
                         if fq_quality < 3:
-                            redo_items.append({'kind': 'single', 'question': fq, 'answer': fa, 'qtype': qtype, 'avoid': []})
+                            fcd = _row_to_card_dict(fr)
+                            redo_items.append({'kind': 'single', 'question': fq, 'answer': fa, 'qtype': qtype, 'avoid': [], 'related_strengths': _strengths_for_card(fcd, strengths), 'related_weaknesses': _weaknesses_for_card(fcd, weaknesses)})
                     continue
 
                 # 作答完成后，先列举本组融合的卡片，再逐张展示完整内容供回顾
@@ -718,12 +745,16 @@ def review_cmd(args):
             weakness_tag = None
             strength_tag = None
             asked_q = None
+            # 仅保留与当前卡片真正相关的擅长点/薄弱点，避免把无关知识点（如 ADC）深化/强化到本卡片
+            card_dict = _row_to_card_dict(task_rows[0])
+            related_strengths = _strengths_for_card(card_dict, strengths)
+            related_weaknesses = _weaknesses_for_card(card_dict, weaknesses)
 
             if use_llm:
                 if qtype == 'choice':
-                    quality, weakness_tag, strength_tag, asked_q = run_choice(question, answer)
+                    quality, weakness_tag, strength_tag, asked_q = run_choice(question, answer, related_strengths, related_weaknesses)
                 elif qtype == 'fill':
-                    quality, weakness_tag, strength_tag, asked_q = run_fill(question, answer)
+                    quality, weakness_tag, strength_tag, asked_q = run_fill(question, answer, related_strengths, related_weaknesses)
 
                 if quality is not None:
                     ai_failures = 0
@@ -756,7 +787,7 @@ def review_cmd(args):
 
             finish_single_card(task_rows[0], quality, weakness_tag, strength_tag)
             if quality < 3:
-                redo_items.append({'kind': 'single', 'question': question, 'answer': answer, 'qtype': qtype, 'avoid': [asked_q] if asked_q else []})
+                redo_items.append({'kind': 'single', 'question': question, 'answer': answer, 'qtype': qtype, 'avoid': [asked_q] if asked_q else [], 'related_strengths': related_strengths, 'related_weaknesses': related_weaknesses})
 
         # 主复习循环结束：进入错题重做阶段（答错题换一种问法重做，答对为止）
         run_redo_phase()
@@ -1077,6 +1108,30 @@ def _card_matches_strength(card, tag):
 def _cards_for_strength(tag, cards):
     """按擅长点标签匹配相关卡片（标签 + 题目/答案关键词模糊匹配）。"""
     return [c for c in cards if _card_matches_strength(c, tag)]
+
+
+def _strengths_for_card(card, strengths):
+    """按卡片内容过滤出真正相关的擅长点（避免把无关擅长点如 ADC 错误套到 I2S 卡片上）。"""
+    result = []
+    for s in (strengths or []):
+        tag = None
+        if isinstance(s, dict):
+            tag = str(s.get('tag') or '').strip()
+        elif isinstance(s, str):
+            tag = s.strip()
+        if tag and _card_matches_strength(card, tag):
+            result.append(s)
+    return result
+
+
+def _weaknesses_for_card(card, weaknesses):
+    """按卡片内容过滤出真正相关的薄弱点标签（避免把无关薄弱点如 ADC 错误套到 I2S 卡片上）。"""
+    tags = []
+    for w in (weaknesses or []):
+        tag = str(w.get('tag') or '').strip() if isinstance(w, dict) else str(w).strip()
+        if tag and _card_matches_strength(card, tag):
+            tags.append(tag)
+    return tags
 
 
 def _row_to_card_dict(r):
